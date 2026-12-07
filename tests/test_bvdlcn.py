@@ -353,8 +353,40 @@ def test_login_lockout(client):
         assert anon.post("/api/auth/login", json={"username": "admin", "password": "sai"}).status_code == 401
     r = anon.post("/api/auth/login", json={"username": "ADMIN", "password": PW})
     assert r.status_code == 429  # khóa cả khi nhập đúng, không phân biệt hoa thường
+    assert 0 < int(r.headers["retry-after"]) <= api_mod.LOCK_WINDOW + 1
     users.save_user("lan", "consultant", [], PW)
     assert anon.post("/api/auth/login", json={"username": "lan", "password": PW}).status_code == 200
+
+
+def test_lockout_is_per_user_and_ip(client, monkeypatch):
+    """Kẻ dò ở IP khác không khóa oan được tài khoản; IP do proxy báo (khi bật) được dùng làm khóa."""
+    monkeypatch.setattr(api_mod, "_IP_HEADER", "CF-Connecting-IP")
+    attacker, office = {"CF-Connecting-IP": "203.0.113.9"}, {"CF-Connecting-IP": "198.51.100.7"}
+    anon = TestClient(app)
+    for _ in range(api_mod.MAX_FAILS_USER):
+        anon.post("/api/auth/login", json={"username": "admin", "password": "sai"}, headers=attacker)
+    assert anon.post("/api/auth/login", json={"username": "admin", "password": PW}, headers=attacker).status_code == 429
+    assert anon.post("/api/auth/login", json={"username": "admin", "password": PW}, headers=office).status_code == 200
+
+
+def test_hardening_responses(client, monkeypatch):
+    r = client.get("/api/auth/me")
+    assert r.headers["cross-origin-opener-policy"] == "same-origin" and "strict-transport-security" not in r.headers
+    r = client.get("/api/auth/me", headers={"X-Forwarded-Proto": "https"})
+    assert r.headers["strict-transport-security"].startswith("max-age=31536000")
+    r = TestClient(app).post("/api/auth/login", content=b"{khong-phai-json", headers={"Content-Type": "application/json"})
+    assert r.status_code == 422 and r.json() == {"detail": "Dữ liệu gửi lên không hợp lệ"}
+    for method, url in (("GET", "/api/auth/login"), ("GET", "/api/auth/logout"), ("PUT", "/api/khong-co")):
+        r = client.request(method, url)
+        assert r.status_code == 404 and "allow" not in r.headers, (method, url)
+    assert client.get("/.well-known/security.txt").status_code == 404
+    monkeypatch.setenv("BVDLCN_SECURITY_CONTACT", "mailto:security@example.com")
+    body = client.get("/.well-known/security.txt").text
+    assert "Contact: mailto:security@example.com" in body and "Expires: " in body
+    if api_mod._DIST.is_dir():
+        r = client.get("/login")
+        assert r.status_code == 200 and "text/html" in r.headers["content-type"]
+        assert client.get("/khong-co.js").status_code == 404
 
 
 def test_security_headers_and_no_docs(client):
@@ -362,7 +394,11 @@ def test_security_headers_and_no_docs(client):
     for h in ("content-security-policy", "x-content-type-options", "x-frame-options", "referrer-policy"):
         assert h in r.headers, h
     assert "frame-ancestors 'none'" in r.headers["content-security-policy"] and r.headers["cache-control"] == "no-store"
-    assert all(TestClient(app).get(u).status_code == 404 for u in ("/docs", "/redoc", "/openapi.json"))
+    anon = TestClient(app)
+    assert anon.get("/openapi.json").status_code == 404
+    # /docs, /redoc giờ rơi về index.html của giao diện (SPA), miễn không phải trang Swagger/ReDoc
+    assert all("swagger" not in anon.get(u).text.lower() and "redoc" not in anon.get(u).text.lower()
+               for u in ("/docs", "/redoc"))
 
 
 def test_field_and_body_size_limits(client):

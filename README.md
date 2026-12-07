@@ -76,13 +76,27 @@ hãy đối chiếu với quy định hiện hành. Chữ tiếng Anh nằm tron
 - Phiên là cookie `HttpOnly`, `SameSite=Strict`; hết hạn sau 12 giờ hoặc 30 phút không thao tác; DB chỉ lưu băm của token.
   Đổi mật khẩu hoặc xóa người dùng sẽ đăng xuất mọi phiên của người đó. Cookie tự bật cờ `Secure` khi chạy sau HTTPS
   (hoặc reverse proxy gửi `X-Forwarded-Proto: https`); ép bật bằng `BVDLCN_COOKIE_SECURE=1`.
-- Đăng nhập sai 5 lần trong 15 phút thì tài khoản bị khóa tạm 15 phút (20 lần/IP). Bộ đếm nằm trong bộ nhớ một tiến trình:
-  chạy nhiều worker thì cần chuyển sang nơi lưu chung.
-- Mọi phản hồi có header bảo mật (CSP chỉ cho script từ chính máy chủ, chặn nhúng iframe, `nosniff`, `no-referrer`);
-  API trả `Cache-Control: no-store`. Trang `/docs`, `/openapi.json` tắt mặc định, bật bằng `BVDLCN_API_DOCS=1` khi phát triển.
+- Đăng nhập sai 5 lần trong 15 phút từ cùng một IP thì cặp (tài khoản, IP) đó bị khóa tạm 15 phút; một IP sai quá 50 lần
+  (mọi tài khoản) cũng bị khóa. Người ở IP khác không bị khóa oan. Phản hồi 429 kèm `Retry-After` (giây).
+  Bộ đếm nằm trong bộ nhớ một tiến trình: chạy nhiều worker thì cần chuyển sang nơi lưu chung.
+- Chạy sau Cloudflare/reverse proxy: đặt `BVDLCN_CLIENT_IP_HEADER=CF-Connecting-IP` (hoặc header proxy của bạn) để lấy
+  đúng IP người dùng, nếu không mọi người dùng chung IP của proxy. Chỉ đặt khi máy chủ gốc **chỉ** nhận kết nối từ proxy đó.
+- Mọi phản hồi có header bảo mật (CSP chỉ cho script từ chính máy chủ, chặn nhúng iframe, `nosniff`, `no-referrer`,
+  `Cross-Origin-Opener-Policy`, `Cross-Origin-Resource-Policy`); khi chạy HTTPS thêm HSTS 1 năm (`includeSubDomains`,
+  chưa `preload`). API trả `Cache-Control: no-store`; lỗi dữ liệu 422 chỉ báo chung, không lộ cấu trúc request;
+  đường `/api` không tồn tại hay sai phương thức luôn trả 404. Đặt `BVDLCN_SECURITY_CONTACT=mailto:...` để bật
+  `/.well-known/security.txt`. Trang `/docs`, `/openapi.json` tắt mặc định, bật bằng `BVDLCN_API_DOCS=1` khi phát triển.
 - Giới hạn dữ liệu: request tối đa 1 MB, trường văn bản 500 ký tự, ô mô tả nhiều dòng 10.000 ký tự.
 - Xuất sổ RoPA ra Excel luôn lưu chữ người dùng nhập dạng văn bản (chặn chèn công thức `=...`).
 - Nhật ký thay đổi dữ liệu ghi theo tài khoản đăng nhập; nhật ký bảo mật (đăng nhập đúng/sai, bị khóa, bị chặn quyền,
   thay đổi tài khoản) lưu trong `data\users.sqlite`.
 - Dữ liệu khách hàng lưu SQLite không mã hóa: khi đưa lên máy chủ, bật mã hóa ổ đĩa (BitLocker/LUKS).
 - Ở các module sự đồng ý và yêu cầu của chủ thể, chỉ nhập **mã chủ thể** (mã khách hàng, mã giả danh), không nhập họ tên hay CCCD.
+
+### Cấu hình ở máy chủ triển khai (ngoài mã nguồn)
+
+- Cloudflare: bật **Always Use HTTPS** và **Minimum TLS Version = 1.2** (SSL/TLS → Edge Certificates).
+- Caddy: giấu header `Via` bằng `header -Via` trong khối site (kiểm tra lại bằng `curl -I` sau khi đổi).
+- DNS của tên miền: nâng DMARC từ `p=none` lên `p=quarantine` rồi `p=reject` sau khi xem báo cáo; SPF đổi `~all` thành
+  `-all` khi đã liệt kê đủ máy gửi thư; thêm bản ghi CAA chỉ cho CA đang dùng (vd `0 issue "letsencrypt.org"`,
+  và CA của Cloudflare nếu dùng chứng chỉ edge của Cloudflare).

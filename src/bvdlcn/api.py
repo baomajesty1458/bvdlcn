@@ -13,8 +13,10 @@ from urllib.parse import quote
 
 from openpyxl import Workbook
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .config import PROJECT_ROOT, create_project, list_projects
 from . import dashboard, users
@@ -33,7 +35,11 @@ _CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'
         "font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; object-src 'none'; "
         "base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
 SECURITY_HEADERS = {"Content-Security-Policy": _CSP, "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY",
-                    "Referrer-Policy": "no-referrer", "Permissions-Policy": "camera=(), microphone=(), geolocation=()"}
+                    "Referrer-Policy": "no-referrer", "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+                    "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Resource-Policy": "same-origin"}
+# HSTS chỉ gửi khi đang chạy HTTPS (trình duyệt bỏ qua HSTS qua HTTP). Không thêm "preload": đó là cam kết khó rút
+# lại cho mọi tên miền con, hãy tự nộp ở hstspreload.org khi chắc chắn.
+HSTS = "max-age=31536000; includeSubDomains"
 
 
 MAX_BODY = 1_000_000  # 1 MB: đủ cho mọi bản ghi; chặn request khổng lồ trước khi đọc
@@ -48,6 +54,8 @@ async def _security_headers(request: Request, call_next):
         response = await call_next(request)
     for k, v in SECURITY_HEADERS.items():
         response.headers.setdefault(k, v)
+    if _https(request):
+        response.headers.setdefault("Strict-Transport-Security", HSTS)
     if request.url.path.startswith("/api/"):
         response.headers.setdefault("Cache-Control", "no-store")  # dữ liệu cá nhân: không lưu vào bộ nhớ đệm
     return response
@@ -61,6 +69,12 @@ async def _not_found(_: Request, e: NotFound):
 @app.exception_handler(ValueError)
 async def _invalid(_: Request, e: ValueError):
     return JSONResponse({"detail": str(e)}, status_code=422)
+
+
+@app.exception_handler(RequestValidationError)
+async def _bad_request(_: Request, e: RequestValidationError):
+    # Không trả lại chi tiết của Pydantic (loc, input, kiểu lỗi): chỉ lộ cấu trúc request cho người dò.
+    return JSONResponse({"detail": "Dữ liệu gửi lên không hợp lệ"}, status_code=422)
 
 
 COOKIE = "dpms_session"
@@ -79,7 +93,15 @@ def auth(request: Request) -> dict:
     return user
 
 
+# Sau Cloudflare/reverse proxy, request.client.host là IP của proxy: mọi người dùng chung một IP và bị khóa cùng nhau.
+# BVDLCN_CLIENT_IP_HEADER (vd CF-Connecting-IP) chỉ được đặt khi máy chủ gốc CHỈ nhận kết nối từ proxy đó,
+# nếu không kẻ tấn công tự gửi header này để đổi IP tùy ý.
+_IP_HEADER = os.environ.get("BVDLCN_CLIENT_IP_HEADER", "").strip()
+
+
 def _ip(request: Request) -> str:
+    if _IP_HEADER and (v := request.headers.get(_IP_HEADER, "").split(",")[0].strip()):
+        return v[:64]
     return request.client.host if request.client else "?"
 
 
@@ -101,12 +123,14 @@ def access(t: str, request: Request, user: dict = Depends(auth)) -> str:
     return user["username"]
 
 
-# Khóa tạm khi đăng nhập sai nhiều lần: theo tài khoản (chống dò mật khẩu) và theo IP (chống dò nhiều tài khoản,
-# đồng thời không chạy scrypt cho request bị khóa nên không bị làm nghẽn CPU).
+# Khóa tạm khi đăng nhập sai nhiều lần:
+# - theo cặp (tài khoản, IP): chống dò mật khẩu mà người khác IP không khóa oan được tài khoản đó;
+# - theo IP với ngưỡng cao: chống dò nhiều tài khoản và không chạy scrypt cho request bị khóa (chống nghẽn CPU),
+#   ngưỡng đủ rộng để cả văn phòng chung NAT không bị khóa vì vài người gõ sai.
 # shortcut: bộ đếm trong bộ nhớ của một tiến trình; chạy nhiều worker/máy chủ thì chuyển sang Redis hoặc bảng SQLite.
 LOCK_WINDOW = 15 * 60
 MAX_FAILS_USER = 5
-MAX_FAILS_IP = 20
+MAX_FAILS_IP = 50
 _FAILS: dict[str, deque] = defaultdict(deque)
 
 
@@ -120,11 +144,16 @@ def _recent(key: str, now: float) -> deque:
 @app.post("/api/auth/login")
 def do_login(body: dict, request: Request, response: Response):
     username = str(body.get("username", "")).strip().lower()[:64]
-    keys = (f"u:{username}", f"ip:{_ip(request)}")
+    ip = _ip(request)
+    keys = (f"u:{username}|ip:{ip}", f"ip:{ip}")
     now = time.time()
-    if len(_recent(keys[0], now)) >= MAX_FAILS_USER or len(_recent(keys[1], now)) >= MAX_FAILS_IP:
-        users.log_event("login_locked", username, _ip(request))
-        raise HTTPException(429, "Tạm khóa đăng nhập 15 phút do nhập sai nhiều lần")
+    for key, limit in zip(keys, (MAX_FAILS_USER, MAX_FAILS_IP)):
+        q = _recent(key, now)
+        if len(q) >= limit:
+            users.log_event("login_locked", username, ip)
+            wait = int(q[-limit] + LOCK_WINDOW - now) + 1
+            raise HTTPException(429, f"Tạm khóa đăng nhập {(wait + 59) // 60} phút do nhập sai nhiều lần",
+                                headers={"Retry-After": str(wait)})
     found = users.login(username, str(body.get("password", "")))
     if not found:
         for k in keys:
@@ -325,7 +354,35 @@ def delete_record(t: str, kind: str, rid: int, actor: str = Depends(access)):
     return Response(status_code=204)
 
 
+@app.api_route("/api/{path:path}", methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+               include_in_schema=False)
+def api_not_found(path: str):
+    # Đường /api không tồn tại hoặc sai phương thức: luôn 404 JSON, không rơi xuống phần phục vụ giao diện.
+    raise HTTPException(404, "Không tìm thấy")
+
+
+@app.get("/.well-known/security.txt", include_in_schema=False)
+def security_txt():
+    """RFC 9116: nơi báo lỗ hổng. Bật bằng BVDLCN_SECURITY_CONTACT (vd mailto:security@ten-mien.vn)."""
+    contact = os.environ.get("BVDLCN_SECURITY_CONTACT", "").strip()
+    if not contact:
+        raise HTTPException(404, "Không tìm thấy")
+    expires = time.strftime("%Y-%m-%dT00:00:00Z", time.gmtime(time.time() + 365 * 86400))
+    return PlainTextResponse(f"Contact: {contact}\nExpires: {expires}\nPreferred-Languages: vi, en\n")
+
+
+class _SPA(StaticFiles):
+    """Đường không phải file (vd /login) trả index.html để giao diện tự xử lý, thay vì 404."""
+    async def get_response(self, path, scope):
+        try:
+            return await super().get_response(path, scope)
+        except StarletteHTTPException as e:
+            if e.status_code == 404 and "." not in path.rsplit("/", 1)[-1]:
+                return FileResponse(_DIST / "index.html")
+            raise
+
+
 # Bản build của giao diện React (web/dist) được phục vụ cùng cổng khi có.
 _DIST = PROJECT_ROOT / "web" / "dist"
 if _DIST.is_dir():
-    app.mount("/", StaticFiles(directory=_DIST, html=True), name="web")
+    app.mount("/", _SPA(directory=_DIST, html=True), name="web")
