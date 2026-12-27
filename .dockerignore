@@ -1,0 +1,13 @@
+# Dữ liệu khách hàng và tài khoản: không bao giờ đưa vào ảnh
+data/
+projects/
+.env
+.git/
+.venv/
+.claude/
+.pytest_cache/
+**/__pycache__/
+tests/
+web/node_modules/
+web/dist/
+web/tsconfig.tsbuildinfo

@@ -35,6 +35,27 @@ Lần đầu, tạo quản trị viên (mật khẩu nhập qua bàn phím):
 Sau đó quản trị viên tạo tài khoản cho tư vấn viên và đối tác ngay trên web, mục **Quản lý tài khoản**.
 Dữ liệu mẫu để thử: `.venv\Scripts\python.exe scripts\seed_demo.py` (tạo khách hàng "Công ty Mẫu").
 
+## Chạy bằng Docker
+
+Cần Docker có Compose v2 trên máy chủ Linux. Không cần cài Python hay Node: ảnh tự build giao diện.
+
+```
+git clone https://github.com/baomajesty1458/bvdlcn.git && cd bvdlcn
+mkdir -p data projects && sudo chown -R 1000:1000 data projects
+docker compose up -d --build
+docker compose exec bvdlcn python scripts/manage_users.py add admin --role admin
+```
+
+- App nghe ở `127.0.0.1:8600` của máy chủ; để Caddy đứng trước lo HTTPS (`reverse_proxy 127.0.0.1:8600`).
+- Dữ liệu nằm ở `data/` và `projects/` trên máy chủ, không nằm trong ảnh. Container chạy bằng uid 1000 nên hai thư mục
+  phải thuộc uid đó. Chuyển từ bản đang chạy: dừng app cũ, chép hai thư mục này vào rồi `chown` như trên; không cần tạo lại admin.
+- Trong Docker, app luôn thấy IP của mạng Docker chứ không phải IP người dùng, nên cần file `.env` cạnh `compose.yaml`
+  để khóa đăng nhập tính đúng từng người: `BVDLCN_CLIENT_IP_HEADER=CF-Connecting-IP` khi có Cloudflare (máy chủ gốc chỉ nhận
+  kết nối từ Cloudflare), hoặc `X-Forwarded-For` khi Caddy nhận kết nối trực tiếp. Có thể thêm
+  `BVDLCN_SECURITY_CONTACT`, `BVDLCN_PORT`.
+- Cập nhật: `git pull && docker compose up -d --build`. Xem log: `docker compose logs -f`.
+- Sao lưu: `docker compose stop && tar czf bvdlcn-$(date +%F).tgz data projects && docker compose start`.
+
 ## Dữ liệu
 
 | Đường dẫn | Nội dung |

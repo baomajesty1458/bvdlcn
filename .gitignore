@@ -8,3 +8,4 @@ web/tsconfig.tsbuildinfo
 # Dữ liệu khách hàng và tài khoản: không đưa vào git
 data/
 projects/
+.env

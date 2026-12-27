@@ -1,0 +1,17 @@
+services:
+  bvdlcn:
+    build: .
+    image: bvdlcn
+    restart: unless-stopped
+    # Chỉ nghe trên máy chủ; Caddy/Cloudflare đứng trước lo HTTPS. Đừng bỏ 127.0.0.1.
+    ports: ["127.0.0.1:${BVDLCN_PORT:-8600}:8600"]
+    volumes:
+      - ./data:/app/data
+      - ./projects:/app/projects
+    # Giá trị đặt trong file .env cạnh file này (xem README)
+    environment:
+      BVDLCN_CLIENT_IP_HEADER: ${BVDLCN_CLIENT_IP_HEADER:-}
+      BVDLCN_SECURITY_CONTACT: ${BVDLCN_SECURITY_CONTACT:-}
+      BVDLCN_COOKIE_SECURE: ${BVDLCN_COOKIE_SECURE:-}
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
