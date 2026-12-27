@@ -2,12 +2,16 @@ services:
   bvdlcn:
     build: .
     image: bvdlcn
+    # Ảnh tự build, không có trên registry: đừng thử tải về
+    pull_policy: build
     restart: unless-stopped
-    # Chỉ nghe trên máy chủ; Caddy/Cloudflare đứng trước lo HTTPS. Đừng bỏ 127.0.0.1.
-    ports: ["127.0.0.1:${BVDLCN_PORT:-8600}:8600"]
+    # Mặc định chỉ nghe trên máy chủ, reverse proxy cùng máy lo HTTPS. BVDLCN_BIND chỉ đổi khi proxy ở máy khác.
+    ports: ["${BVDLCN_BIND:-127.0.0.1}:${BVDLCN_PORT:-8600}:8600"]
+    # Mặc định là hai thư mục cạnh file này. Với Arcane đặt BVDLCN_DATA=bvdlcn-data, BVDLCN_PROJECTS=bvdlcn-projects
+    # để dùng volume khai báo ở cuối file (dữ liệu không nằm trong thư mục dự án mà Arcane quản lý).
     volumes:
-      - ./data:/app/data
-      - ./projects:/app/projects
+      - ${BVDLCN_DATA:-./data}:/app/data
+      - ${BVDLCN_PROJECTS:-./projects}:/app/projects
     # Giá trị đặt trong file .env cạnh file này (xem README)
     environment:
       BVDLCN_CLIENT_IP_HEADER: ${BVDLCN_CLIENT_IP_HEADER:-}
@@ -15,3 +19,9 @@ services:
       BVDLCN_COOKIE_SECURE: ${BVDLCN_COOKIE_SECURE:-}
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+
+volumes:
+  bvdlcn-data:
+    name: bvdlcn-data
+  bvdlcn-projects:
+    name: bvdlcn-projects

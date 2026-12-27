@@ -56,6 +56,30 @@ docker compose exec bvdlcn python scripts/manage_users.py add admin --role admin
 - Cập nhật: `git pull && docker compose up -d --build`. Xem log: `docker compose logs -f`.
 - Sao lưu: `docker compose stop && tar czf bvdlcn-$(date +%F).tgz data projects && docker compose start`.
 
+## Chạy bằng Arcane
+
+Đã thử với Arcane 2.15.0: kéo mã từ Git, tự build ảnh, tự cập nhật khi có commit mới.
+
+1. **Customization → Git Repositories → Add Repository**: URL `https://github.com/baomajesty1458/bvdlcn.git`.
+2. **Projects →** mũi tên cạnh **Create Project → From Git Repo**: chọn **Pull**, tên `bvdlcn`, nhánh `main`,
+   Compose File Path `compose.yaml`, và **bật Sync Files** (không bật thì thiếu mã nguồn, không build được).
+3. Trước khi chạy, mở dự án và điền phần `.env`:
+
+   ```
+   BVDLCN_DATA=bvdlcn-data
+   BVDLCN_PROJECTS=bvdlcn-projects
+   BVDLCN_CLIENT_IP_HEADER=CF-Connecting-IP
+   ```
+
+   Hai dòng đầu đưa dữ liệu vào Docker volume, nằm ngoài thư mục dự án của Arcane. Header IP chọn như mục Docker ở trên.
+   Reverse proxy ở máy khác thì thêm `BVDLCN_BIND=<IP nội bộ của máy Arcane>` và chặn cổng 8600 bằng tường lửa, chỉ cho proxy vào.
+4. Bấm **Build & Deploy**, rồi mở terminal của container và chạy
+   `python scripts/manage_users.py add admin --role admin`.
+
+- Chuyển dữ liệu cũ (thay cho tạo admin): dừng app cũ và dừng dự án trong Arcane, đứng ở thư mục chứa `data/`, `projects/` cũ rồi chạy
+  `docker run --rm -u 0 -v "$PWD:/old:ro" -v bvdlcn-data:/app/data -v bvdlcn-projects:/app/projects bvdlcn sh -c "cp -r /old/data /old/projects /app/ && chown -R 1000:1000 data projects"`.
+- Khi **Destroy** dự án, đừng chọn xóa volume: hai volume này là toàn bộ dữ liệu khách hàng. Nhớ sao lưu chúng định kỳ.
+
 ## Dữ liệu
 
 | Đường dẫn | Nội dung |
